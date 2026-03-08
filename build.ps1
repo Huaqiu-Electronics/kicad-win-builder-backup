@@ -221,6 +221,11 @@ $sentryCliChecksum = "0D2F372D98F53EA4D4DF26161F1F821D5322B00A0227CE84EC939BF271
 
 $7zaFolderName = "7z2201-extra"
 
+$pythonEmbedVersion = "3.13.2"
+$pythonEmbedAmd64FolderName = "python-$pythonEmbedVersion-embed-amd64"
+$pythonEmbedAmd64Download = "https://www.python.org/ftp/python/$pythonEmbedVersion/python-$pythonEmbedVersion-embeddable-amd64.zip"
+$pythonEmbedAmd64Checksum = "5E47BD2733E351C337463976C9B36764C790FB28C6E5ADF0984D451D3AFFD737"
+
 Init-Paths $PSScriptRoot
 $BuilderPaths = Get-BuilderPaths
 
@@ -716,13 +721,6 @@ function Start-Build {
     }
     
     Build-KiCad -arch $arch -buildType $buildType -portable $portable
-
-    if (-not $portable) {
-        Build-Library-Source -arch $arch -buildType $buildType -libraryFolderName kicad-symbols
-        Build-Library-Source -arch $arch -buildType $buildType -libraryFolderName kicad-footprints
-        Build-Library-Source -arch $arch -buildType $buildType -libraryFolderName kicad-packages3D
-        Build-Library-Source -arch $arch -buildType $buildType -libraryFolderName kicad-templates
-    }
 }
 
 
@@ -818,6 +816,14 @@ function Start-Init {
     Expand-Tool -ToolName "7za" `
              -SourcePath $7zaSource `
              -DestPath (Join-Path -Path $BuilderPaths.SupportRoot -ChildPath "$7zaFolderName/")
+
+    Get-Tool -ToolName "Python Embedded (amd64)" `
+             -Url $pythonEmbedAmd64Download `
+             -DestPath (Join-Path -Path $BuilderPaths.SupportRoot -ChildPath $pythonEmbedAmd64FolderName) `
+             -DownloadPath (Join-Path -Path $BuilderPaths.DownloadsRoot -ChildPath "python-embed-amd64.zip") `
+             -Checksum $pythonEmbedAmd64Checksum `
+             -ExtractZip $true `
+             -ExtractInSupportRoot $False
 
     # Restore progress bar
     $ProgressPreference = 'Continue'
@@ -1284,15 +1290,6 @@ function Start-Prepare-Package {
         7za a -tzip -mm=lzma -bsp0 $sentrySrcOutPath -x!*\ ($bundleOutFolder+"\*") -r0
     }
 
-    if( -not $lite -and -not $portable)
-    {
-        Install-Library -arch $arch -buildType $buildType -libraryFolderName kicad-symbols
-        Install-Library -arch $arch -buildType $buildType -libraryFolderName kicad-footprints
-        Install-Library -arch $arch -buildType $buildType -libraryFolderName kicad-packages3D
-        Install-Library -arch $arch -buildType $buildType -libraryFolderName kicad-templates
-    }
-
-       
     if( $buildType -eq 'Debug' )
     {
         $vcpkgInstalledRoot = Join-Path -Path $vcpkgInstalledRoot -ChildPath "debug"
@@ -1423,6 +1420,53 @@ function Start-Prepare-Package {
     if( Test-Path -Path $xsltprocSource ) {
         Write-Host "Copying $xsltprocSource to $destBin"
         Copy-Item $xsltprocSource -Destination $destBin -Recurse  -Force
+    }
+
+    if( -not $lite )
+    {
+        # Add the prep bin folder to PATH so kicad-cli is available for library builds
+        $env:Path = $destBin + ";" + $env:Path
+        $originalEnvPath = $env:Path
+
+        # we need this for packing scripts to work
+        $env:PYTHONUTF8=1
+
+        # When cross-compiling, the target Python in destBin cannot run on the host.
+        # Use the host-arch Python embedded package downloaded during init instead.
+        $hostArch = Get-HostArch
+        $hostPython3Path = $null
+        if( $hostArch -ne $arch ) {
+            $hostPython3Path = Join-Path -Path $BuilderPaths.SupportRoot -ChildPath $pythonEmbedAmd64FolderName
+            Write-Host "Cross-compiling for ${arch}: using $hostArch embedded Python from $hostPython3Path for kicad-symbols cmake configure and install" -ForegroundColor Yellow
+            $env:Path = $hostPython3Path + ";" + $env:Path
+        }
+
+        # we "build" libraries here as we need a functioning kicad-cli
+        if (-not $portable) {
+            Build-Library-Source -arch $arch -buildType $buildType -libraryFolderName kicad-symbols
+            $env:Path = $originalEnvPath
+
+            Build-Library-Source -arch $arch -buildType $buildType -libraryFolderName kicad-footprints
+            Build-Library-Source -arch $arch -buildType $buildType -libraryFolderName kicad-packages3D
+            Build-Library-Source -arch $arch -buildType $buildType -libraryFolderName kicad-templates
+        }
+
+        if( $hostPython3Path )
+        {
+            $env:Path = $hostPython3Path + ";" + $env:Path
+        }
+
+        if (-not $portable) {
+            Install-Library -arch $arch -buildType $buildType -libraryFolderName kicad-symbols
+            $env:Path = $originalEnvPath
+
+            Install-Library -arch $arch -buildType $buildType -libraryFolderName kicad-footprints
+            Install-Library -arch $arch -buildType $buildType -libraryFolderName kicad-packages3D
+            Install-Library -arch $arch -buildType $buildType -libraryFolderName kicad-templates
+        }
+
+        # unset this so we dont find something weird out later
+        $env:PYTHONUTF8=$null
     }
 
     if( $sign ) {
